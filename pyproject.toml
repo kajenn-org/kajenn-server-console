@@ -1,0 +1,21 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "kajenn-serverapp-gui"
+version = "0.1.0"
+description = "Gramlot console for Kajenn's management application"
+requires-python = ">=3.11"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+dependencies = ["kajenn>=0.12.0", "gramlot>=0.7.2", "gramlot-py-server>=0.7.1"]
+
+[project.optional-dependencies]
+dev = ["httpx", "pytest", "pytest-asyncio", "ruff", "asgi-lifespan", "playwright"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

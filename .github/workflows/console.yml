@@ -1,0 +1,74 @@
+name: Console release checks
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Monitor runner disk use
+        run: |
+          echo "START=$(date +%s)" >> "$GITHUB_ENV"
+          (while true; do df -B1 --output=used . | tail -1; sleep 1; done) > "$RUNNER_TEMP/usage" 2>/dev/null < /dev/null &
+          echo "MONITOR=$!" >> "$GITHUB_ENV"
+      - name: Build once and install the wheel
+        run: |
+          python -m pip wheel --no-deps --wheel-dir dist .
+          python tests/check_wheel.py dist/*.whl
+          python -m pip install dist/*.whl pytest pytest-asyncio httpx ruff playwright asgi-lifespan
+          python -m playwright install chromium
+          python -m pip check
+          python -c "import kajenn_serverapp_gui as g; assert 'site-packages' in g.__file__"
+      - name: Verify installed console
+        run: |
+          ruff check src tests
+          node --test tests/restart.mjs
+          python -m pytest -q --tb=short tests
+          python -m pip list --format=freeze > dist/versions.txt
+          git rev-parse HEAD > dist/revision.txt
+          (cd dist && sha256sum *.whl > SHA256SUMS)
+          cat dist/SHA256SUMS
+      - name: Verify selective restart with real workers
+        env:
+          CHECK_WORKERS: '1'
+          KAJENN_REV: 5bb40582d3d8bb57b1eec4650167be7aa2cfb0ad
+        run: |
+          if ! python -c "from kajenn import AsgiServer; assert hasattr(AsgiServer, 'can_restart_external')"; then
+            python -m pip install "kajenn @ https://github.com/kajenn-org/kajenn/archive/${KAJENN_REV}.zip"
+            echo "$KAJENN_REV" > dist/kajenn-revision.txt
+          else
+            python -c 'from importlib.metadata import version; print(version("kajenn"))' > dist/kajenn-revision.txt
+          fi
+          python -m pip check
+          python -m pytest -q --tb=short tests
+          python -m pip list --format=freeze > dist/candidate-versions.txt
+          (cd dist && sha256sum --check SHA256SUMS)
+      - name: Record measurements
+        if: always() && env.MONITOR != ''
+        run: |
+          kill "$MONITOR" || true
+          mkdir -p dist
+          awk 'NR==1 {b=$1} $1>p {p=$1} END {print "peak used bytes",p,"peak increase bytes",p-b}' "$RUNNER_TEMP/usage" > dist/run.txt
+          echo "elapsed seconds $(( $(date +%s) - START ))" >> dist/run.txt
+          echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >> dist/run.txt
+          cat dist/run.txt
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: verified-console
+          path: dist/
+          retention-days: 3
+          if-no-files-found: error
